@@ -33,7 +33,7 @@ vps-maintenance/
 ### 首次安装
 
 ```bash
-git clone https://github.com/OWNER/vps-maintenance.git
+git clone https://github.com/AntonyCyrus/vps-maintenance.git
 cd vps-maintenance
 sudo bash install.sh
 ```
@@ -60,9 +60,9 @@ sudo bash install.sh --upgrade
 
 ```bash
 sudo vps-maintenance update --check \
-  --repo https://github.com/OWNER/vps-maintenance.git --branch main
+  --repo https://github.com/AntonyCyrus/vps-maintenance.git --branch main
 sudo vps-maintenance update \
-  --repo https://github.com/OWNER/vps-maintenance.git --branch main
+  --repo https://github.com/AntonyCyrus/vps-maintenance.git --branch main
 ```
 
 更新程序会克隆指定仓库、检查文件结构和 Bash 语法，再调用仓库中的安装器。`--check` 只检查远端源码与版本号，不安装。HTTPS 传输不等于开发者签名验证；必须确认仓库所有者、分支和内容可信。不要执行来源不明的仓库。

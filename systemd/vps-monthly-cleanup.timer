@@ -1,12 +1,9 @@
 [Unit]
-Description=Monthly cleanup timer
-
+Description=VPS 维护：每月清理
 [Timer]
-OnCalendar=*-*-28 03:30:00 Asia/Shanghai
+OnCalendar=*-*-28 03:30:00
 Persistent=true
-AccuracySec=1min
-Unit=vps-maintenance@monthly-cleanup.service
-
+RandomizedDelaySec=0
+Unit=vps-maintenance@cleanup.service
 [Install]
 WantedBy=timers.target
-

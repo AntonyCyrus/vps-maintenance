@@ -1,12 +1,9 @@
 [Unit]
-Description=Daily Debian security update timer
-
+Description=VPS 维护：每日安全更新
 [Timer]
-OnCalendar=*-*-* 02:00:00 Asia/Shanghai
+OnCalendar=*-*-* 02:00:00
 Persistent=true
-AccuracySec=1min
-Unit=vps-maintenance@daily-security.service
-
+RandomizedDelaySec=0
+Unit=vps-maintenance@security.service
 [Install]
 WantedBy=timers.target
-

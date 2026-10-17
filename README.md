@@ -1,194 +1,122 @@
-# Debian 13 VPS 自动维护
+# vps-maintenance 2.0.0 预览版（尚未通过生产环境验证）
 
-本项目用于 Debian 13 (trixie) 独立 VPS。它通过四个维护脚本和 systemd 日历定时器完成安全更新、常规更新、全面升级和定期清理，并在固定窗口按需重启以启用新内核。
+> **重要提示：本项目当前为预览版本，不建议直接安装在承载重要业务的 VPS 上。** 尚未完成六种发行版的虚拟机测试、真实重启测试及旧版完整回滚验证。
 
-所有脚本使用 UTF-8、LF 换行和普通 ASCII 命令字符。简体中文只用于注释和说明，不会混入命令参数。
+## 一、项目简介
 
-## 固定日历
+本工具面向使用 systemd 的 Debian / Ubuntu VPS，使用 APT、systemd 定时器和 flock 实现自动维护。源代码、注释、提示信息和本文档均采用 **UTF-8 编码的简体中文**；命令、路径、配置键和 systemd 指令保持原始英文语法，以确保 Linux 正常解析。
 
-所有定时器均明确使用 `Asia/Shanghai`，不受 VPS 本地时区变化影响。这里的日期和时间始终按照东八区计算。
+拟支持系统：Debian 11（Bullseye）、12（Bookworm）、13（Trixie）；Ubuntu 20.04（Focal）、22.04（Jammy）、24.04（Noble）。当前仅实现系统识别与基础维护逻辑，**并不代表已完成这些系统的兼容性认证**。旧版 Debian 和 Ubuntu 可能需要延长安全维护服务。
 
-| 任务 | 东八区时间 | 说明 |
-| --- | --- | --- |
-| 每日安全更新 | 每天 02:00 | 仅安装 Debian Security 更新 |
-| 常规软件包更新 | 每月 4、11、18、25 日 02:00 | 一次性更新所有已启用 APT 源中的软件包，包含 Security 更新 |
-| 全面升级 | 每月 8、22 日 02:00 | 一次性执行包含 Security 更新的受保护 `full-upgrade` |
-| 每月清理 | 每月 28 日 03:30 | 清理无用依赖、旧内核、缓存和旧日志 |
-| 按需重启检查 | 每天 05:00 | 仅在新内核或系统明确要求重启时重启 |
+## 二、安装与旧版原地迁移
 
-每月 4、8、11、18、22、25 日的每日安全任务会主动退出，由当天更全面的更新任务覆盖。常规更新和全面升级会直接处理所有已启用 APT 源，其中包括 Debian Security 仓库，因此不会遗漏安全补丁，也不会额外执行一次独立的 `unattended-upgrade`。当天只进行一次升级事务，完成后统一运行一次 needrestart。28 日仍先执行安全更新，再于 03:30 执行清理。
+请先备份 VPS 或创建云平台快照，并确认能够通过云厂商控制台访问服务器。下载可信来源的发布压缩包并验证其真实性，解压后执行：
 
-按需重启只允许发生在东八区 05:00 至 05:30。若升级异常耗时、锁等待过久，或 Persistent 定时器在白天补跑，重启脚本只记录并退出，将重启顺延到第二天 05:00，避免在工作时间突然中断服务。
-
-固定月日便于记忆，但它不是严格的每 7 天或每 14 天：跨月间隔会随月份长度变化。这是固定日期方案的正常结果。
-
-## 项目内容
-
-```text
-vps-maintenance/
-├── README.md
-├── install.sh
-├── uninstall.sh
-├── scripts/
-│   ├── maintenance-daily-security
-│   ├── maintenance-weekly-packages
-│   ├── maintenance-fortnightly-full-upgrade
-│   ├── maintenance-monthly-cleanup
-│   └── maintenance-reboot-if-needed
-└── systemd/
-    ├── vps-maintenance@.service
-    ├── vps-daily-security.timer
-    ├── vps-weekly-packages.timer
-    ├── vps-fortnightly-full-upgrade.timer
-    ├── vps-reboot-if-needed.service
-    ├── vps-reboot-if-needed.timer
-    └── vps-monthly-cleanup.timer
+安装前需准备依赖：
+```bash
+sudo apt-get update
+sudo apt-get install util-linux unattended-upgrades
 ```
 
-四个主要维护脚本共用 `/run/lock/vps-maintenance.lock`。按需重启检查也使用同一把锁，确保不会在 APT 或 dpkg 尚未结束时重启。
-
-## 安装条件
-
-- Debian 13 (trixie)。
-- systemd 独立 VPS，例如 KVM、VMware 或物理机。
-- 不适用于 LXC、OpenVZ、Docker 等共享宿主机内核的容器。
-- 建议事先确认 VPS 提供商具有网页控制台、VNC 或救援模式。
-
-## 上传到 GitHub
-
-ZIP 文件本身不需要放入仓库。请先解压，然后把 `vps-maintenance` 文件夹中的内容上传到 GitHub 仓库根目录。仓库根目录应当直接看到 `install.sh` 和 `README.md`。
-
-VPS 上克隆的是 Git 仓库地址，不是 `.zip` 地址：
-
+首次安装
 ```bash
 git clone https://github.com/AntonyCyrus/vps-maintenance.git vps-maintenance
 cd vps-maintenance
 sudo bash install.sh
 ```
 
-也可以直接将解压后的整个文件夹上传到 VPS，然后进入目录执行：
-
+覆盖更新
 ```bash
 cd vps-maintenance
-sudo bash install.sh
+sudo bash install.sh --upgrade
+sudo vps-maintenance doctor
+sudo vps-maintenance status
 ```
 
-安装器可以重复运行。每次运行都会先把可能被覆盖的现有文件备份到：
+安装器会保留已有 `/etc/vps-maintenance/config.conf`，复用原定时器名称，并备份部分旧配置到 `/var/backups/vps-maintenance/`。**目前迁移失败后的回滚不完整**：在覆盖 systemd 单元后失败，可能需要人工从备份恢复。因此不能宣称生产环境无损覆盖升级。
 
-```text
-/root/vps-maintenance-backup-时间戳/
-```
+## 三、配置说明
 
-## 安装器会做什么
+使用 root 权限编辑 `/etc/vps-maintenance/config.conf`。该文件采用严格的 `KEY=value` 格式，不要添加引号、空格或 Bash 表达式。
 
-- 检查 Debian 13、systemd 和虚拟化环境。
-- 安装 `unattended-upgrades`、`needrestart` 和 `util-linux`。
-- 停用 APT 自带的周期定时器，避免与本项目重复执行。
-- 安装脚本和 systemd 单元。
-- 将 unattended-upgrades 限制到 Debian 13 官方安全仓库。
-- 配置 needrestart 在每次 APT 事务结束后统一重启一次仍在使用旧共享库的后台服务，避免一次更新中反复重启。
-- 配置 APT 至少保护最近三份内核。
-- 配置 journald 最多保留 30 天且最多占用 500 MiB。
-- 检查 Bash、systemd 和 APT 配置后启用定时器。
+| 配置项 | 默认值 | 作用 |
+| --- | --- | --- |
+| `AUTO_SECURITY_UPDATE` | `yes` | 每日执行安全更新 |
+| `AUTO_PACKAGE_UPGRADE` | `yes` | 定期常规升级 |
+| `AUTO_FULL_UPGRADE` | `no` | 是否允许定期执行禁止删除软件包的 `full-upgrade` |
+| `AUTO_CLEANUP` | `yes` | 清理 APT 过期缓存和归档日志 |
+| `AUTO_AUTOREMOVE` | `no` | 即使设为 `yes`，当前也**只模拟并报告**候选删除包 |
+| `AUTO_REBOOT` | `no` | 是否允许在维护窗口内按需重启 |
+| `ALLOW_THIRD_PARTY_UPGRADES` | `no` | 是否允许启用第三方源时执行常规/全面升级 |
+| `REQUIRE_BOOT_VERIFICATION` | `yes` | 预留参数；目前尚未实现完整的启动后健康证明 |
+| `TIMEZONE` | `Asia/Shanghai` | 重启窗口的时区 |
+| `REBOOT_WINDOW` | `05:00-05:30` | 允许重启的时间窗口 |
+| `JOURNAL_RETENTION_DAYS` | `30` | systemd 日志保留天数 |
+| `KERNEL_KEEP_COUNT` | `3` | 预留参数；**尚未实现旧内核自动清理** |
 
-安装器不会立即全面升级，也不会在安装过程中重启 VPS。
+注意：systemd 定时器使用宿主机的时区，而重启判断使用配置的时区。若希望按东八区执行全部定时任务，应单独配置系统时区，并通过 `systemctl list-timers` 核实实际触发时间。
 
-## 更新范围
-
-每日脚本只执行 Debian 13 官方 Security 更新，不会自动信任第三方仓库为安全来源。常规更新和全面升级会更新所有已启用 APT 仓库，其中本来就包括 Debian Security 仓库，因此在这些固定日期不需要额外运行一次 `unattended-upgrade`。
-
-每月 4、11、18、25 日的常规更新会更新所有已经启用的 APT 仓库。因此，通过以下方式加入官方 APT 仓库安装的 sing-box 会被纳入常规更新：
-
-```text
-/etc/apt/sources.list.d/sagernet.sources
-```
-
-如果软件只是手动执行一次 `dpkg -i example.deb`，但没有对应 APT 仓库，APT 无法发现它将来的新版本，也就不能自动更新。
-
-常规更新和全面升级均使用 `--no-remove`。如果新版本必须删除现有软件包才能解决依赖，任务会失败并保留现状，等待人工审查，而不会擅自删除服务。
-
-## 服务和重启
-
-软件包升级时，软件包自己的安装脚本可能立即 reload 或 restart 对应服务。例如 sing-box、Nginx、SSH、Docker 或数据库可能短暂中断。普通命令行程序通常在下一次启动时直接使用新版。
-
-内核不会在安装后立即替换正在运行的内核。每天东八区 05:00 的检查脚本使用 `needrestart` 判断：
-
-- 状态 1：内核已是最新，不重启。
-- 状态 2 或 3：存在待启用内核，重启 VPS。
-- 状态 0 或无法识别：不冒险重启，并让服务返回失败以便从日志发现。
-- 如果系统明确创建 `/run/reboot-required`，也会执行重启。
-- 如果取得维护锁时已超过东八区 05:30，则不再重启，顺延到第二天维护窗口。
-
-APT 被配置为保护最近三份内核。新内核启动后，旧内核仍保留用于回退；每月 28 日仅清理超出保护数量且已成为自动依赖的更早内核。不要直接删除 `/boot` 中的文件。
-
-## 验证安装
+## 四、管理命令
 
 ```bash
-# 查看所有维护计时器及下次执行时间
-systemctl list-timers --all 'vps-*'
-
-# 检查是否存在失败的 systemd 服务
-systemctl --failed
-
-# 查看各项任务日志
-journalctl -u vps-maintenance@daily-security.service -n 100 --no-pager
-journalctl -u vps-maintenance@weekly-packages.service -n 100 --no-pager
-journalctl -u vps-maintenance@fortnightly-full-upgrade.service -n 100 --no-pager
-journalctl -u vps-maintenance@monthly-cleanup.service -n 100 --no-pager
-journalctl -u vps-reboot-if-needed.service -n 100 --no-pager
-
-# 检查当前内核和 needrestart 判断结果
-uname -r
-sudo needrestart -b -k
-
-# 检查磁盘空间和已安装内核
-df -h / /boot 2>/dev/null || df -h /
-dpkg-query -W 'linux-image-*' 2>/dev/null
+sudo vps-maintenance doctor          # 检查系统和 APT 状态
+sudo vps-maintenance status          # 查看定时器
+sudo vps-maintenance logs            # 查看维护日志
+sudo vps-maintenance version         # 查看工具版本
+sudo vps-maintenance run security    # 执行安全更新
+sudo vps-maintenance run packages    # 执行常规升级
+sudo vps-maintenance run full        # 执行全面升级（需要开启配置）
+sudo vps-maintenance run cleanup     # 执行缓存和日志清理
+sudo vps-maintenance run reboot      # 按需重启检查（需要开启配置）
 ```
 
-一次性服务执行结束后显示 `inactive (dead)` 是正常现象。应重点确认：
+**特别提醒：** 手动执行 `run security`、`run packages` 或 `run full` 会实际运行 APT 更新命令，不是模拟演练。
 
-```text
-status=0/SUCCESS
-```
+## 五、维护计划
 
-## 手动测试
+| 任务 | 默认时间（宿主机时区） |
+| --- | --- |
+| 安全更新 | 每日 02:00 |
+| 常规升级 | 每月 4、11、18、25 日 02:00 |
+| 全面升级 | 每月 8、22 日 02:00，默认关闭 |
+| 缓存和日志清理 | 每月 28 日 03:30 |
+| 按需重启检查 | 每日 05:00，默认不重启 |
 
-以下命令会真实执行相应任务，不是模拟：
+## 六、自动清理与内核保留的当前限制
+
+本版本执行 `apt-get autoclean` 和 `journalctl --vacuum-time`。即使启用 `AUTO_AUTOREMOVE=yes`，也仅执行 `apt-get -s autoremove` 并输出候选列表，**不会自动删除旧软件包**。
+
+旧内核清理、新版成功启动确认、业务健康检查、保留当前内核及两个回退内核等功能尚未实现。请勿将 `KERNEL_KEEP_COUNT=3` 理解为已经生效的内核保留规则。
+
+## 七、安全更新来源与兼容性风险
+
+安全更新任务使用 `unattended-upgrades` 和临时 APT 配置，但尚未针对所有目标发行版验证有效的仓库来源过滤。Ubuntu Pro/ESM 也尚未专门适配。生产环境部署前必须验证实际来源、APT pinning 和候选升级软件包。
+
+不会自动进行 Debian/Ubuntu 跨发行版升级。常规及全面升级使用 `--no-remove`，避免升级事务自动移除软件包，但不保证服务零中断。
+
+## 八、工具自身升级与卸载
 
 ```bash
-sudo systemctl start vps-maintenance@daily-security.service
-sudo systemctl status vps-maintenance@daily-security.service --no-pager -l
-```
-
-在 4、8、11、18、22、25 日手动启动每日任务时，它会按照去重规则正常退出。若确实需要在这些日期手动执行安全更新，可以直接运行：
-
-```bash
-sudo unattended-upgrade --verbose
-```
-
-手动触发按需重启检查可能立即重启 VPS：
-
-```bash
-sudo systemctl start vps-reboot-if-needed.service
-```
-
-## 卸载定时任务
-
-```bash
-cd vps-maintenance
+sudo vps-maintenance update --check
+sudo bash install.sh --upgrade
 sudo bash uninstall.sh
 ```
 
-卸载器会移除本项目安装的脚本、配置和 systemd 单元，并重新启用 Debian 自带 APT 定时器。它不会回滚已经安装的软件包，也不会自动恢复其他历史自定义配置；如有需要，请使用 `/root/vps-maintenance-backup-时间戳/` 中的备份。
+当前 `update --check` 仅提示人工检查发布渠道；`update` 尚未实现可信远程下载。离线升级请使用经验证的正式版本包。卸载器会保留配置、历史版本、备份和日志；恢复旧版自定义配置仍可能需要人工处理。
 
-## 代码和字体
+## 九、中文与 SSH 终端编码
 
-GitHub README 无法强制指定网页字体。SSH 客户端应使用 UTF-8 编码，并选择支持简体中文的等宽字体或配置中文字体回退，例如：
+全部文本文件使用 UTF-8（不带 BOM），Shell 脚本保持 Unix LF 换行。推荐在 SSH 终端启用 UTF-8，并使用具有中文字形的字体，例如 Windows Terminal 中的微软雅黑或支持中文的等宽字体。字体属于终端显示设置，不需要也不应该打包到项目中。
 
-- Windows Terminal：Cascadia Mono，并配置微软雅黑或更纱黑体作为中文回退。
-- macOS Terminal：Menlo，并使用苹方中文回退。
-- Linux：Noto Sans Mono CJK SC。
+如果 SSH 终端显示乱码，可检查：
 
-即使终端不支持中文，命令本身仍全部由 ASCII 字符组成，不会因为注释乱码而改变执行含义。
+```bash
+locale
+locale -a
+```
 
+终端应配置 UTF-8 字符编码；如果服务器未安装中文 locale，通常不影响 Bash 执行 UTF-8 注释，但可能影响部分命令的本地化输出。
+
+## 十、发布状态
+
+**预览版，不具备六发行版生产认证、完整迁移回滚、自动旧内核清理、自动旧包健康验证、可信远程更新能力。** 请先在隔离的测试 VPS 中验证后再考虑正式使用。

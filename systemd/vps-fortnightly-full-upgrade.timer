@@ -1,12 +1,9 @@
 [Unit]
-Description=Fixed-date full upgrade timer
-
+Description=VPS 维护：每月两次全面升级
 [Timer]
-OnCalendar=*-*-08,22 02:00:00 Asia/Shanghai
+OnCalendar=*-*-08,22 02:00:00
 Persistent=true
-AccuracySec=1min
-Unit=vps-maintenance@fortnightly-full-upgrade.service
-
+RandomizedDelaySec=0
+Unit=vps-maintenance@full.service
 [Install]
 WantedBy=timers.target
-

@@ -1,12 +1,9 @@
 [Unit]
-Description=Daily pending reboot check timer
-
+Description=VPS 维护：每日按需重启检测
 [Timer]
-OnCalendar=*-*-* 05:00:00 Asia/Shanghai
+OnCalendar=*-*-* 05:00:00
 Persistent=true
-AccuracySec=1min
+RandomizedDelaySec=0
 Unit=vps-reboot-if-needed.service
-
 [Install]
 WantedBy=timers.target
-

@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+. /opt/vps-maintenance/current/lib/common.sh
+require_root
+cmd=${1:-help}; shift || :
+case "$cmd" in
+ version) cat /opt/vps-maintenance/current/VERSION; exit;;
+ help) echo '命令：status doctor run {security|packages|full|cleanup|reboot} update [--check] version logs'; exit;;
+ logs) exec journalctl -t vps-maintenance -n 100 --no-pager;;
+ status) systemctl list-timers 'vps-*' --no-pager; exit;;
+ update) exec /opt/vps-maintenance/current/upgrade.sh "$@";;
+ doctor) load_os; load_conf; apt_check; echo "检查通过： $OS_ID $OS_VERSION $OS_CODE"; exit;;
+ run) :;;
+ *) die "未知命令： $cmd";; esac
+require_root; load_os; load_conf; lock
+job=${1:-}; [[ -n "$job" ]] || die '未指定维护任务'
+case "$job" in
+ security)
+  [[ "$AUTO_SECURITY_UPDATE" == yes ]] || { log '安全更新已关闭'; exit 0; }
+  apt-get -o Acquire::Retries=3 update
+  # 独立指定安全更新来源，不信任继承的 Origins-Pattern 配置。
+  conf=$(mktemp); trap 'rm -f "$conf"' EXIT
+  if [[ "$OS_ID" == debian ]]; then
+   origin="origin=Debian,codename=${OS_CODE}-security,label=Debian-Security"
+  else
+   origin="origin=Ubuntu,archive=${OS_CODE}-security"
+  fi
+  printf 'Unattended-Upgrade::Origins-Pattern { "%s"; };\nUnattended-Upgrade::Allowed-Origins {};\nUnattended-Upgrade::Automatic-Reboot "false";\n' "$origin" > "$conf"
+  # APT_CONFIG 替代默认 apt.conf 入口；此处显式调整 apt.conf.d 的读取行为。
+  printf 'Dir::Etc::parts "-";\n' | cat - "$conf" > "${conf}.new"; mv "${conf}.new" "$conf"
+  # 尽量避免继承原有更新来源列表；如验证不通过，应拒绝继续执行。
+  APT_CONFIG="$conf" unattended-upgrade -v
+  ;;
+ packages|full)
+  if [[ "$job" == packages ]]; then [[ "$AUTO_PACKAGE_UPGRADE" == yes ]] || exit 0; else [[ "$AUTO_FULL_UPGRADE" == yes ]] || exit 0; fi
+  check_sources; apt-get -o Acquire::Retries=3 update; apt_check
+  if [[ "$job" == packages ]]; then
+   DEBIAN_FRONTEND=noninteractive apt-get -y --no-remove --with-new-pkgs upgrade
+  else
+   DEBIAN_FRONTEND=noninteractive apt-get -y --no-remove full-upgrade
+  fi
+  ;;
+ cleanup)
+  [[ "$AUTO_CLEANUP" == yes ]] || exit 0
+  apt_check
+  apt-get autoclean
+  journalctl --vacuum-time="${JOURNAL_RETENTION_DAYS}d"
+  if [[ "$AUTO_AUTOREMOVE" == yes ]]; then
+   # 暂不无人值守执行 autoremove：依赖状态正常并不能证明服务运行正常。
+   log '以下为自动移除候选包（仅模拟）：'
+   apt-get -s autoremove
+   log '未执行自动删除：尚未实现经过验证的升级后清理策略'
+  fi
+  ;;
+ reboot)
+  [[ "$AUTO_REBOOT" == yes ]] || exit 0
+  [[ ! -e /run/vps-maintenance/no-reboot && ! -e /etc/vps-maintenance/no-reboot ]] || exit 0
+  now=$(TZ="$TIMEZONE" date +%H:%M)
+  start=${REBOOT_WINDOW%-*}; end=${REBOOT_WINDOW#*-}
+  if [[ "$start" < "$end" ]]; then [[ "$now" > "$start" || "$now" == "$start" ]] && [[ "$now" < "$end" ]] || exit 0
+  else [[ "$now" > "$start" || "$now" == "$start" || "$now" < "$end" ]] || exit 0; fi
+  [[ -e /run/reboot-required ]] || { command -v needrestart >/dev/null && needrestart -k -b 2>/dev/null | grep -q 'NEEDRESTART-KSTA: 3' || exit 0; }
+  log '已进入授权重启窗口，正在请求重启'; systemctl reboot
+  ;;
+ *) die "未知维护任务： $job";; esac
+log "维护任务已完成： $job"

@@ -1,12 +1,9 @@
 [Unit]
-Description=Fixed-date package update timer
-
+Description=VPS 维护：定期软件包升级
 [Timer]
-OnCalendar=*-*-04,11,18,25 02:00:00 Asia/Shanghai
+OnCalendar=*-*-04,11,18,25 02:00:00
 Persistent=true
-AccuracySec=1min
-Unit=vps-maintenance@weekly-packages.service
-
+RandomizedDelaySec=0
+Unit=vps-maintenance@packages.service
 [Install]
 WantedBy=timers.target
-

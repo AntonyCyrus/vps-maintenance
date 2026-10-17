@@ -1,9 +1,9 @@
 [Unit]
-Description=VPS 维护：每日按需重启检测
+Description=vps-maintenance：每日按需重启检查
 [Timer]
-OnCalendar=*-*-* 05:00:00
-Persistent=true
-RandomizedDelaySec=0
+OnCalendar=*-*-* 05:00:00 Asia/Shanghai
+Persistent=false
+AccuracySec=1min
 Unit=vps-reboot-if-needed.service
 [Install]
 WantedBy=timers.target

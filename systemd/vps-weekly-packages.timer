@@ -1,9 +1,9 @@
 [Unit]
-Description=VPS 维护：定期软件包升级
+Description=vps-maintenance：每月常规升级（4、11、18、25日）
 [Timer]
-OnCalendar=*-*-04,11,18,25 02:00:00
-Persistent=true
-RandomizedDelaySec=0
+OnCalendar=*-*-04,11,18,25 02:00:00 Asia/Shanghai
+Persistent=false
+AccuracySec=1min
 Unit=vps-maintenance@packages.service
 [Install]
 WantedBy=timers.target

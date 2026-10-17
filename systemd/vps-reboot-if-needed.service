@@ -1,5 +1,5 @@
 [Unit]
-Description=VPS 维护：按需重启检查
+Description=vps-maintenance 按需重启检查
 [Service]
 Type=oneshot
 ExecStart=/usr/local/sbin/vps-maintenance run reboot

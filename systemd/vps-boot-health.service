@@ -1,0 +1,8 @@
+[Unit]
+Description=vps-maintenance 启动后健康检查
+After=network-online.target
+Wants=network-online.target
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/vps-maintenance run health
+TimeoutStartSec=3min

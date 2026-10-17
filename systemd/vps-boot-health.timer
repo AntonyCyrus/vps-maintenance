@@ -1,0 +1,10 @@
+[Unit]
+Description=vps-maintenance：开机延迟及每日健康检查
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=1d
+Persistent=false
+AccuracySec=1min
+Unit=vps-boot-health.service
+[Install]
+WantedBy=timers.target

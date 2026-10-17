@@ -1,66 +1,171 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
-. /opt/vps-maintenance/current/lib/common.sh
-require_root
-cmd=${1:-help}; shift || :
+VM_ROOT=/opt/vps-maintenance/current
+# shellcheck disable=SC1091
+. "$VM_ROOT/lib/common.sh"
+vm_require_root
+cmd="${1:-help}"; shift || :
 case "$cmd" in
- version) cat /opt/vps-maintenance/current/VERSION; exit;;
- help) echo '命令：status doctor run {security|packages|full|cleanup|reboot} update [--check] version logs'; exit;;
- logs) exec journalctl -t vps-maintenance -n 100 --no-pager;;
- status) systemctl list-timers 'vps-*' --no-pager; exit;;
- update) exec /opt/vps-maintenance/current/upgrade.sh "$@";;
- doctor) load_os; load_conf; apt_check; echo "检查通过： $OS_ID $OS_VERSION $OS_CODE"; exit;;
- run) :;;
- *) die "未知命令： $cmd";; esac
-require_root; load_os; load_conf; lock
-job=${1:-}; [[ -n "$job" ]] || die '未指定维护任务'
-case "$job" in
- security)
-  [[ "$AUTO_SECURITY_UPDATE" == yes ]] || { log '安全更新已关闭'; exit 0; }
-  apt-get -o Acquire::Retries=3 update
-  # 独立指定安全更新来源，不信任继承的 Origins-Pattern 配置。
-  conf=$(mktemp); trap 'rm -f "$conf"' EXIT
-  if [[ "$OS_ID" == debian ]]; then
-   origin="origin=Debian,codename=${OS_CODE}-security,label=Debian-Security"
-  else
-   origin="origin=Ubuntu,archive=${OS_CODE}-security"
-  fi
-  printf 'Unattended-Upgrade::Origins-Pattern { "%s"; };\nUnattended-Upgrade::Allowed-Origins {};\nUnattended-Upgrade::Automatic-Reboot "false";\n' "$origin" > "$conf"
-  # APT_CONFIG 替代默认 apt.conf 入口；此处显式调整 apt.conf.d 的读取行为。
-  printf 'Dir::Etc::parts "-";\n' | cat - "$conf" > "${conf}.new"; mv "${conf}.new" "$conf"
-  # 尽量避免继承原有更新来源列表；如验证不通过，应拒绝继续执行。
-  APT_CONFIG="$conf" unattended-upgrade -v
-  ;;
- packages|full)
-  if [[ "$job" == packages ]]; then [[ "$AUTO_PACKAGE_UPGRADE" == yes ]] || exit 0; else [[ "$AUTO_FULL_UPGRADE" == yes ]] || exit 0; fi
-  check_sources; apt-get -o Acquire::Retries=3 update; apt_check
-  if [[ "$job" == packages ]]; then
-   DEBIAN_FRONTEND=noninteractive apt-get -y --no-remove --with-new-pkgs upgrade
-  else
-   DEBIAN_FRONTEND=noninteractive apt-get -y --no-remove full-upgrade
-  fi
-  ;;
- cleanup)
-  [[ "$AUTO_CLEANUP" == yes ]] || exit 0
-  apt_check
-  apt-get autoclean
-  journalctl --vacuum-time="${JOURNAL_RETENTION_DAYS}d"
-  if [[ "$AUTO_AUTOREMOVE" == yes ]]; then
-   # 暂不无人值守执行 autoremove：依赖状态正常并不能证明服务运行正常。
-   log '以下为自动移除候选包（仅模拟）：'
-   apt-get -s autoremove
-   log '未执行自动删除：尚未实现经过验证的升级后清理策略'
-  fi
-  ;;
- reboot)
-  [[ "$AUTO_REBOOT" == yes ]] || exit 0
-  [[ ! -e /run/vps-maintenance/no-reboot && ! -e /etc/vps-maintenance/no-reboot ]] || exit 0
-  now=$(TZ="$TIMEZONE" date +%H:%M)
-  start=${REBOOT_WINDOW%-*}; end=${REBOOT_WINDOW#*-}
-  if [[ "$start" < "$end" ]]; then [[ "$now" > "$start" || "$now" == "$start" ]] && [[ "$now" < "$end" ]] || exit 0
-  else [[ "$now" > "$start" || "$now" == "$start" || "$now" < "$end" ]] || exit 0; fi
-  [[ -e /run/reboot-required ]] || { command -v needrestart >/dev/null && needrestart -k -b 2>/dev/null | grep -q 'NEEDRESTART-KSTA: 3' || exit 0; }
-  log '已进入授权重启窗口，正在请求重启'; systemctl reboot
-  ;;
- *) die "未知维护任务： $job";; esac
-log "维护任务已完成： $job"
+    version) cat "$VM_ROOT/VERSION"; exit 0;;
+    help|-h|--help)
+        cat <<'HELP'
+vps-maintenance 2.1.0
+命令：
+  version                         显示版本
+  status                          查看维护定时器和最近记录
+  doctor                          检查系统、配置及 APT 状态
+  logs [--files]                  查看最近日志或日志文件列表
+  dry-run                         模拟安全更新、升级及清理计划
+  run security|packages|full|cleanup|reboot|health
+  update [--check] [--repo URL] [--branch main]
+HELP
+        exit 0;;
+    update) exec "$VM_ROOT/upgrade.sh" "$@";;
+    status)
+        systemctl list-timers --all 'vps-*' --no-pager || :
+        echo '最近维护记录：'
+        tail -n 30 "$VM_STATE/history.tsv" 2>/dev/null || :
+        exit 0;;
+    logs)
+        if [[ "${1:-}" == --files ]]; then find "$VM_LOG_DIR" -maxdepth 1 -type f -printf '%TY-%Tm-%Td %TH:%TM %p\n' 2>/dev/null | sort; else journalctl -t vps-maintenance -n 100 --no-pager; fi
+        exit 0;;
+    doctor)
+        vm_load_os; vm_load_conf; vm_apt_check
+        printf '检查通过：%s %s (%s)\n' "$VM_OS_ID" "$VM_OS_VERSION" "$VM_OS_CODE"
+        [[ -x /usr/local/sbin/vps-maintenance ]] || vm_die '命令入口不可执行。'
+        systemctl list-timers --all 'vps-*' --no-pager
+        exit 0;;
+    dry-run)
+        vm_load_os; vm_load_conf; vm_lock
+        install -d -m 0750 "$VM_PLAN_DIR"
+        plan="$VM_PLAN_DIR/$(date -u +%Y%m%dT%H%M%SZ)-dry-run.txt"
+        {
+          echo '=== 安全更新模拟（unattended-upgrades） ==='
+          apt-get -s -o Debug::NoLocking=1 upgrade || :
+          echo '=== 常规升级模拟 ==='
+          apt-get -s --no-remove --with-new-pkgs upgrade || :
+          echo '=== 全面升级模拟 ==='
+          apt-get -s --no-remove full-upgrade || :
+          echo '=== autoremove 模拟 ==='
+          apt-get -s autoremove || :
+        } | tee "$plan"
+        vm_log "模拟计划已保存：$plan"
+        exit 0;;
+    run) ;;
+    *) vm_die "未知命令：$cmd";;
+esac
+
+task="${1:-}"; [[ -n "$task" ]] || vm_die '未指定任务。'
+vm_load_os
+vm_load_conf
+vm_lock
+vm_begin_log "$task"
+vm_task_exit_trap() {
+    rc=$?
+    trap - EXIT
+    vm_finish_log "$task" "$rc"
+    exit "$rc"
+}
+trap vm_task_exit_trap EXIT
+run_task() {
+    case "$task" in
+        security)
+            [[ "$AUTO_SECURITY_UPDATE" == yes ]] || { vm_log '已关闭自动安全更新，跳过。'; return 0; }
+            local day origin aptconf_dir aptconf
+            day="$(TZ="$TIMEZONE" date +%d)"
+            case "$day" in
+                04|11|18|25)
+                    if [[ "$AUTO_PACKAGE_UPGRADE" == yes ]]; then vm_log '今天常规升级已启用，跳过重复安全更新。'; return 0; fi;;
+                08|22)
+                    if [[ "$AUTO_FULL_UPGRADE" == yes ]]; then vm_log '今天全面升级已启用，跳过重复安全更新。'; return 0; fi;;
+            esac
+            apt-get -o Acquire::Retries=3 update
+            if [[ "$VM_OS_ID" == debian ]]; then
+                origin="origin=Debian,codename=${VM_OS_CODE}-security,label=Debian-Security"
+            else
+                origin="origin=Ubuntu,archive=${VM_OS_CODE}-security"
+            fi
+            # 使用独立的空 apt.conf.d 目录，防止系统中其他 Origins-Pattern 扩大更新范围。
+            # 同时保留系统已配置的 HTTP/HTTPS/FTP 代理，避免安全更新意外绕过代理。
+            umask 077
+            aptconf_dir="$(mktemp -d)"
+            install -d -m 0700 "$aptconf_dir/parts"
+            aptconf="$aptconf_dir/apt.conf"
+            {
+                printf 'Dir::Etc::main "/dev/null";\nDir::Etc::parts "%s/parts";\n' "$aptconf_dir"
+                apt-config dump | grep -E '^Acquire::(http|https|ftp)::Proxy([[:space:]]|::)' || :
+                printf 'Unattended-Upgrade::Origins-Pattern { "%s"; };\n' "$origin"
+                printf 'Unattended-Upgrade::Allowed-Origins {};\nUnattended-Upgrade::Automatic-Reboot "false";\n'
+            } > "$aptconf"
+            if ! APT_CONFIG="$aptconf" unattended-upgrade --verbose; then
+                rm -f "$aptconf"; rmdir "$aptconf_dir/parts" "$aptconf_dir" 2>/dev/null || :
+                vm_die '安全更新执行失败；请检查本次日志和 APT 仓库。'
+            fi
+            rm -f "$aptconf"; rmdir "$aptconf_dir/parts" "$aptconf_dir"
+            ;;
+        packages|full)
+            if [[ "$task" == packages ]]; then [[ "$AUTO_PACKAGE_UPGRADE" == yes ]] || { vm_log '常规升级已关闭，跳过。'; return 0; }; else [[ "$AUTO_FULL_UPGRADE" == yes ]] || { vm_log '全面升级默认关闭，跳过。'; return 0; }; fi
+            vm_check_sources
+            apt-get -o Acquire::Retries=3 update
+            vm_apt_check
+            if [[ "$task" == packages ]]; then
+                DEBIAN_FRONTEND=noninteractive apt-get -y --no-remove --with-new-pkgs -o Dpkg::Options::=--force-confold upgrade
+            else
+                DEBIAN_FRONTEND=noninteractive apt-get -y --no-remove -o Dpkg::Options::=--force-confold full-upgrade
+            fi
+            date +%s > "$VM_STATE/last-upgrade-success"
+            printf '%s\n' "$task" > "$VM_STATE/last-upgrade-type"
+            if command -v needrestart >/dev/null 2>&1; then NEEDRESTART_MODE=l needrestart -r l || :; fi
+            ;;
+        cleanup)
+            [[ "$AUTO_CLEANUP" == yes ]] || { vm_log '自动清理已关闭，跳过。'; return 0; }
+            vm_apt_check
+            apt-get autoclean
+            journalctl --vacuum-time="${JOURNAL_RETENTION_DAYS}d"
+            if [[ "$AUTO_AUTOREMOVE" == yes ]]; then
+                if [[ ! -s "$VM_STATE/last-upgrade-success" ]]; then
+                    vm_log '没有成功升级记录；为避免过早删除依赖，跳过 autoremove。'
+                    return 0
+                fi
+                if ! vm_health_check; then vm_log '健康检查未通过，跳过自动删除。'; return 0; fi
+                vm_cleanup_old_kernels
+                local sim
+                sim="$(mktemp)"
+                if ! apt-get -s autoremove > "$sim" 2>&1; then cat "$sim"; rm -f "$sim"; vm_die 'autoremove 模拟失败。'; fi
+                cat "$sim"
+                if grep -Eq '^(Remv|Purg) (linux-image|linux-modules|linux-headers|linux-generic|linux-[0-9])' "$sim"; then
+                    vm_log '模拟计划涉及内核/内核元包，跳过自动删除；需人工审核。'
+                    cp "$sim" "$VM_PLAN_DIR/$(date -u +%Y%m%dT%H%M%SZ)-autoremove-blocked-kernel.txt"
+                    rm -f "$sim"; return 0
+                fi
+                cp "$sim" "$VM_PLAN_DIR/$(date -u +%Y%m%dT%H%M%SZ)-autoremove.txt"
+                rm -f "$sim"
+                DEBIAN_FRONTEND=noninteractive apt-get -y --no-remove autoremove
+            else
+                vm_log 'AUTO_AUTOREMOVE=no；仅清理缓存与日志，不删除软件包。'
+                apt-get -s autoremove | tee "$VM_PLAN_DIR/$(date -u +%Y%m%dT%H%M%SZ)-autoremove-preview.txt" || :
+            fi
+            ;;
+        reboot)
+            [[ "$AUTO_REBOOT" == yes ]] || { vm_log '自动重启已关闭，跳过。'; return 0; }
+            [[ ! -e /run/vps-maintenance/no-reboot && ! -e /etc/vps-maintenance/no-reboot ]] || { vm_log '存在禁止重启标记，跳过。'; return 0; }
+            local now start end
+            now="$(TZ="$TIMEZONE" date +%H:%M)"; start="${REBOOT_WINDOW%-*}"; end="${REBOOT_WINDOW#*-}"
+            if [[ "$start" < "$end" ]]; then
+                [[ "$now" > "$start" || "$now" == "$start" ]] && [[ "$now" < "$end" ]] || { vm_log '不在重启窗口内，顺延。'; return 0; }
+            else
+                [[ "$now" > "$start" || "$now" == "$start" || "$now" < "$end" ]] || { vm_log '不在重启窗口内，顺延。'; return 0; }
+            fi
+            if [[ ! -e /run/reboot-required ]] && ! { command -v needrestart >/dev/null 2>&1 && needrestart -b -k 2>&1 | grep -Eq '^NEEDRESTART-KSTA: [23]$'; }; then
+                vm_log '没有检测到明确的待重启状态，跳过。'; return 0
+            fi
+            vm_log '已进入授权重启窗口，执行 systemctl reboot。'
+            sync
+            systemctl reboot
+            ;;
+        health) vm_health_check;;
+        *) vm_die "未知维护任务：$task";;
+    esac
+}
+run_task
+exit 0

@@ -1,8 +1,11 @@
 [Unit]
-Description=VPS 维护任务 %i
-After=network-online.target
+Description=vps-maintenance 维护任务（%i）
 Wants=network-online.target
+After=network-online.target
 [Service]
 Type=oneshot
 ExecStart=/usr/local/sbin/vps-maintenance run %i
 TimeoutStartSec=8h
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7

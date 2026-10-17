@@ -35,7 +35,11 @@ sudo vps-maintenance status
 
 ## 三、配置说明
 
-使用 root 权限编辑 `/etc/vps-maintenance/config.conf`。该文件采用严格的 `KEY=value` 格式，不要添加引号、空格或 Bash 表达式。
+使用 root 权限编辑 `/etc/vps-maintenance/config.conf`。
+```bash
+sudo nano /etc/vps-maintenance/config.conf
+```
+该文件采用严格的 `KEY=value` 格式，不要添加引号、空格或 Bash 表达式。
 
 | 配置项 | 默认值 | 作用 |
 | --- | --- | --- |

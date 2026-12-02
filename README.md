@@ -33,6 +33,7 @@ vps-maintenance/
 ### 首次安装
 
 ```bash
+apt update && apt install -y git
 git clone https://github.com/AntonyCyrus/vps-maintenance.git
 cd vps-maintenance
 sudo bash install.sh
